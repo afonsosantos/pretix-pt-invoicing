@@ -107,13 +107,27 @@ class FactptProvider(InvoiceProvider):
             # A failed search is not fatal — fall back to inline client creation.
             return None
 
+        # The search returns deactivated clients too ("isActive": false) — one deleted in
+        # Fact.pt's Backoffice stays in the API. Counting those made a buyer with one live
+        # record and one deleted look like a duplicate, on a real account.
+        matches = [c for c in matches if c.get("isActive", True)]
+
         if tin:
             # A real NIF identifies one entity, but if the account holds duplicates for it,
-            # don't guess which to attach an official invoice to — fall through and let
-            # Fact.pt reject it ("Multiple clients with same tin. Specify an ID.") until a
-            # human resolves them.
+            # don't guess which to attach an official invoice to — stop until a human
+            # resolves them. And stop *here*: sending the inline block instead made
+            # Fact.pt add yet another client for that NIF before refusing the document
+            # ("Multiple clients with same tin. Specify an ID."), one more per retry.
             exact = [c for c in matches if str(c.get("tin")) == tin]
-            return exact[0].get("id") if len(exact) == 1 else None
+            if len(exact) > 1:
+                raise FactptAPIError(
+                    _(
+                        "Fact.pt has %(count)s active clients with tax number %(tin)s. "
+                        "Deactivate the duplicates in Fact.pt, then retry."
+                    )
+                    % {"count": len(exact), "tin": tin}
+                )
+            return exact[0].get("id") if exact else None
 
         # No NIF: Fact.pt files every such buyer under the final-consumer NIF 999999990, so
         # the name is all there is to match on. Reuse an existing record deterministically

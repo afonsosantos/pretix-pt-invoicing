@@ -41,11 +41,12 @@ def build_client_block(order, client_id=None, custom_field_is_nif=False):
     if tin:
         client["tin"] = tin
         client["finalConsumer"] = False
-        # Turns creation into an upsert for a NIF that already has a client on file, so a
-        # repeat buyer (or a retry after a prior attempt registered them) doesn't fail with
-        # "clientBlock: Force update is not true." Safe here because a real NIF identifies
-        # one entity — unlike the final-consumer branch below, where every buyer shares
-        # 999999990 and this flag means "duplicate", not "reuse".
+        # Without it a NIF that already has a client on file fails with "clientBlock:
+        # Force update is not true." Not a reliable upsert, though: on a real account it
+        # added a second client for a NIF whose record had another name, and Fact.pt then
+        # refused the document ("Multiple clients with same tin"). So this block is only
+        # sent when _resolve_client_id found no active client for the NIF (or its search
+        # failed) — an existing one is referenced by id.
         client["forceTin"] = True
         # Required on this branch only. Both hardcoded false because event ticket sales
         # never carry IRS/IRC withholding.

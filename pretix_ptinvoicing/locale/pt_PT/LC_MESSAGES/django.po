@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: pretix-pt-invoicing\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-05 22:45+0000\n"
+"POT-Creation-Date: 2026-12-02 19:10+0000\n"
 "PO-Revision-Date: 2026-10-01 23:00+0100\n"
 "Last-Translator: Afonso Santos\n"
 "Language-Team: Portuguese (Portugal)\n"
@@ -349,6 +349,14 @@ msgstr "Serviço"
 
 msgid "Product"
 msgstr "Produto"
+
+#, python-format
+msgid ""
+"Fact.pt has %(count)s active clients with tax number %(tin)s. Deactivate the "
+"duplicates in Fact.pt, then retry."
+msgstr ""
+"O Fact.pt tem %(count)s clientes ativos com o NIF %(tin)s. Desative os "
+"duplicados no Fact.pt e tente novamente."
 
 #, python-format
 msgid "VAT rate %(id)s does not exist in this Fact.pt account."
