@@ -503,8 +503,13 @@ event settings in one flat hierarkey namespace shared with core and every other 
   - `FactptProvider._resolve_client_id()` — resolves an existing Fact.pt client so the block becomes
     `{"id": ...}` and Fact.pt never has to match one itself. `GET /clients?search=` matches on both
     `tin` and `name` (verified against a real account, which settles an older open question here).
-    With a NIF: exactly one result whose `tin` matches exactly, else `None` — duplicates are a
-    deliberate stop, see rough edge #5. Without a NIF: the lowest-id result that is
+    **Deactivated clients are dropped first** (`isActive: false`): the search returns clients
+    deleted in the Backoffice too, and counting them made a buyer with one live record and one
+    deleted look like a duplicate (real account, order DGERF: five records for one NIF, three
+    of them deleted).
+    With a NIF: the one active result whose `tin` matches exactly; none → `None` (inline
+    creation); several → a `FactptAPIError` raised **before anything is sent** — a deliberate
+    stop, see rough edge #6. Without a NIF: the lowest-id result that is
     `isFinalConsumer` with the same `name`. Reusing rather than creating is what keeps the
     final-consumer records from multiplying; the lowest id makes repeat issuance deterministic, and
     duplicates on this branch are the same fiscal entity (999999990) under the same name, so the
@@ -832,7 +837,7 @@ Since `pretix_ptinvoicing` is a real Django app, Django's i18n machinery discove
 no pretix-specific wiring needed, `{% load i18n %}` / `_()` / `gettext_lazy()` calls throughout the
 codebase just work once a `.mo` file exists.
 
-The pt_PT catalog is complete (`msgfmt --statistics`: 223 translated, 0 fuzzy, 0 untranslated).
+The pt_PT catalog is complete (`msgfmt --statistics`: 224 translated, 0 fuzzy, 0 untranslated).
 "Provider" is "serviço de faturação", never "fornecedor": on an invoice, *fornecedor* is the
 seller. "Retry issuance" is "Tentar emitir novamente", not "Reemitir" (which reads as issuing
 again).
@@ -1066,7 +1071,9 @@ These were checked against a real Fact.pt **sandbox** account, not inferred from
   `{"tin": "999999990", "isFinalConsumer": true}`.
 - `GET /taxes` returns `id`/`name`/`description`/`value`/`isActive`; an account can hold two
   different 0% exemption rates.
-- `GET /clients?search=` matches on `name` as well as `tin`.
+- `GET /clients?search=` matches on `name` as well as `tin`. On a **production** account it
+  also returns deactivated clients, flagged `isActive: false` (rows carry `id`, `name`, `tin`,
+  `address`, `city`, `zip`, `country`, `email`, `isFinalConsumer`, `isActive`…).
 - `forceTin` on a final consumer *duplicates* the client rather than reusing it; omitting it and
   referencing the existing record by id is what works.
 - `GET /documents/{id}` returns `gross`, `number`, `paymentStatus`, `identifierId`;
@@ -1103,13 +1110,18 @@ These were checked against a real Fact.pt **sandbox** account, not inferred from
 5. **Pre-existing duplicate clients still have to be cleaned up by hand.** The plugin no longer
    creates them, and the final-consumer branch now reuses the lowest matching id, so an account that
    was already polluted keeps working. But a NIF that matches several records still stops issuance.
-6. **If a NIF already matches more than one client record in the account,
-   `FactptProvider._resolve_client_id` doesn't try to pick one** — matches are only used when there's
-   exactly one, otherwise it falls back to the same inline-`client`-block-plus-`forceTin` request as
-   before, which itself will be rejected by Fact.pt (`"clientBlock: Multiple clients with same tin.
-   Specify an ID."`) until the duplicates are resolved by hand in Fact.pt's Backoffice. This is a
+6. **If a NIF matches more than one *active* client record in the account,
+   `FactptProvider._resolve_client_id` doesn't try to pick one** — it raises ("Fact.pt has N
+   active clients with tax number …. Deactivate the duplicates in Fact.pt, then retry.") without
+   sending anything, until the duplicates are deactivated by hand in Fact.pt's Backoffice. This is a
    deliberate stop, not a bug: guessing which duplicate to attach an official invoice to isn't
-   something to do silently.
+   something to do silently. It used to fall back to the inline `client` block plus `forceTin`
+   and let Fact.pt reject it (`"clientBlock: Multiple clients with same tin. Specify an ID."`) —
+   but on a real account Fact.pt **created one more client for the NIF on every such attempt**
+   before refusing the document, so each retry added a duplicate (and, with deleted records
+   counted as matches, deleting them never helped). `forceTin` on the NIF branch is therefore
+   not the upsert the comment in `build_client_block` hoped for, at least when the names differ;
+   that path is now only reached with no active client for the NIF, or when the search fails.
 7. **Saving the settings page only writes the selected provider's settings.** Edits typed into another
    provider's (hidden) fieldset are discarded, because `SettingsView` doesn't bind those forms. Fine
    while providers are configured one at a time; if per-provider independent saves are ever wanted,

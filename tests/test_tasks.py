@@ -183,9 +183,11 @@ def test_uses_existing_client_id_when_search_finds_one_match(order, event, posit
 
 @pytest.mark.django_db
 @responses.activate
-def test_falls_back_to_inline_client_when_search_finds_multiple_matches(
+def test_stops_before_sending_when_the_nif_has_several_active_clients(
     order, event, position
 ):
+    # Sending the inline block here made Fact.pt add one more client for the NIF and then
+    # refuse the document anyway — one more duplicate per retry, on a real account.
     with scopes_disabled():
         event.settings.ptinvoicing_provider = "factpt"
         event.settings.factpt_token = "test-token"
@@ -202,14 +204,52 @@ def test_falls_back_to_inline_client_when_search_finds_multiple_matches(
             "AppStatusCode": 200,
             "AppResponse": {
                 "data": [
-                    {"id": "77", "tin": "123456789"},
-                    {"id": "78", "tin": "123456789"},
+                    {"id": 77, "tin": "123456789", "isActive": True},
+                    {"id": 78, "tin": "123456789", "isActive": True},
                 ]
             },
         },
         status=200,
     )
+
+    issue_invoice.apply(kwargs={"order_pk": order.pk, "event_pk": event.pk})
+
+    assert not [c for c in responses.calls if c.request.method == "POST"]
+    with scopes_disabled():
+        invoice = IssuedInvoice.objects.get(order=order)
+    assert invoice.status == IssuedInvoice.STATUS_ERROR
+    assert "2 active clients with tax number 123456789" in invoice.error_message
+
+
+@pytest.mark.django_db
+@responses.activate
+def test_deactivated_clients_are_not_counted_as_matches(order, event, position):
+    # GET /clients returns clients deleted in Fact.pt too, as "isActive": false. A buyer
+    # with one live record and deleted ones has exactly one client: the live one.
+    with scopes_disabled():
+        event.settings.ptinvoicing_provider = "factpt"
+        event.settings.factpt_token = "test-token"
+        order.status = Order.STATUS_PAID
+        order.save(update_fields=["status"])
+        event.settings.factpt_default_tax_id = 5
+        InvoiceAddress.objects.create(order=order, vat_id="PT123456789")
+
     mock_factpt_taxes()
+    responses.add(
+        responses.GET,
+        "https://api.fact.pt/clients?search=123456789",
+        json={
+            "AppStatusCode": 200,
+            "AppResponse": {
+                "data": [
+                    {"id": 77, "tin": "123456789", "isActive": True},
+                    {"id": 78, "tin": "123456789", "isActive": False},
+                    {"id": 79, "tin": "123456789", "isActive": False},
+                ]
+            },
+        },
+        status=200,
+    )
     responses.add(
         responses.POST,
         "https://api.fact.pt/documents/invoicereceipt",
@@ -220,8 +260,57 @@ def test_falls_back_to_inline_client_when_search_finds_multiple_matches(
     issue_invoice.apply(kwargs={"order_pk": order.pk, "event_pk": event.pk})
 
     sent = json.loads(last_post().request.body)
-    assert sent["client"]["tin"] == "123456789"
-    assert "id" not in sent["client"]
+    assert sent["client"] == {"id": 77}
+
+
+@pytest.mark.django_db
+@responses.activate
+def test_final_consumer_is_not_matched_to_a_deactivated_client(order, event, position):
+    with scopes_disabled():
+        event.settings.ptinvoicing_provider = "factpt"
+        event.settings.factpt_token = "test-token"
+        event.settings.factpt_default_tax_id = 5
+        order.status = Order.STATUS_PAID
+        order.save(update_fields=["status"])
+
+    mock_factpt_taxes()
+    responses.add(
+        responses.GET,
+        f"https://api.fact.pt/clients?search={quote('Consumidor Final')}",
+        json={
+            "AppStatusCode": 200,
+            "AppResponse": {
+                "data": [
+                    {
+                        "id": 9985,
+                        "name": "Consumidor Final",
+                        "tin": "999999990",
+                        "isFinalConsumer": True,
+                        "isActive": False,
+                    },
+                    {
+                        "id": 9987,
+                        "name": "Consumidor Final",
+                        "tin": "999999990",
+                        "isFinalConsumer": True,
+                        "isActive": True,
+                    },
+                ]
+            },
+        },
+        status=200,
+    )
+    responses.add(
+        responses.POST,
+        "https://api.fact.pt/documents/invoicereceipt",
+        json={"AppStatusCode": 200, "AppResponse": {"data": {"id": "12345"}}},
+        status=200,
+    )
+
+    issue_invoice.apply(kwargs={"order_pk": order.pk, "event_pk": event.pk})
+
+    sent = json.loads(last_post().request.body)
+    assert sent["client"] == {"id": 9987}
 
 
 @pytest.mark.django_db
